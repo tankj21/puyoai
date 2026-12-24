@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>連鎖ラボ · ローカル対戦</title>
+<style>
+  * { box-sizing: border-box }
+  body { background: #0e1728; color: #f1f5ff; font: 16px system-ui, sans-serif; margin: 0 }
+  main { max-width: 760px; padding: 24px 16px; margin: auto }
+  a { color: #8af1cb }
+  .boards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
+  section { border: 1px solid #31415d; background: #17243b; padding: 10px; border-radius: 12px }
+  canvas { display: block; width: 100%; max-width: 280px; height: auto; margin: auto }
+  input { width: 100%; accent-color: #8af1cb }
+  button { font: inherit; background: #8af1cb; color: #10243b; border: 0; border-radius: 8px; padding: 8px 12px }
+</style>
+</head>
+<body>
+<main>
+  <a href="dashboard.html">学習ダッシュボード</a>
+  <h1>ローカル対戦</h1>
+  <p id="result" role="status">対戦結果を読み込んでいます</p>
+  <div class="boards">
+    <section><h2>左プレイヤー</h2><canvas id="left" role="img" aria-label="左の盤面"></canvas><p id="leftSummary"></p></section>
+    <section><h2>右プレイヤー</h2><canvas id="right" role="img" aria-label="右の盤面"></canvas><p id="rightSummary"></p></section>
+  </div>
+  <p id="game"></p>
+  <label for="turn" id="turnLabel">手を選択</label>
+  <input id="turn" type="range" min="0" max="0" value="0" disabled>
+  <button id="play" disabled>連鎖を再生</button>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const palette = ['#ff8390', '#60c9ff', '#f7cf68', '#83ebac', '#a0abbd'];
+const sides = ['left', 'right'];
+let data, timer;
+function draw(side, board) {
+  const {width, height} = data.rules;
+  const canvas = byId(side);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0c1628';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#573044';
+  for (const column of data.rules.loss_columns ?? []) ctx.fillRect(column * 40, 0, 40, 40);
+  for (let x = 0; x < width; x++) {
+    for (let y = 0; y < height; y++) {
+      const color = board[x]?.[y];
+      ctx.fillStyle = color ? palette[color - 1] : '#22324b';
+      ctx.beginPath();
+      ctx.arc(x * 40 + 20, canvas.height - y * 40 - 20, color ? 15 : 2, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+}
+function showTurn() {
+  clearInterval(timer);
+  const index = Number(byId('turn').value);
+  const turn = data.replay.turns[index];
+  byId('turnLabel').textContent = `${index + 1} / ${data.replay.turns.length} 手目`;
+  sides.forEach((side, i) => {
+    const player = turn.players[i];
+    draw(side, player.frames[player.frames.length - 1]);
+    byId(side + 'Summary').textContent = `${player.chain}連鎖 · お邪魔 ${player.incoming}個`;
+  });
+}
+async function load() {
+  try {
+    const response = await fetch('run/match.json');
+    if (!response.ok) throw Error(response.status);
+    data = await response.json();
+    const {left, right, draw: ties} = data.wins;
+    byId('result').textContent = `左 ${left}勝 · 右 ${right}勝 · 引き分け ${ties}`;
+    const winner = {left: '左の勝ち', right: '右の勝ち', draw: '引き分け'};
+    byId('game').textContent = `第${data.replay.game}試合 · ${winner[data.replay.winner]}`;
+    for (const side of sides) {
+      byId(side).width = data.rules.width * 40;
+      byId(side).height = data.rules.height * 40;
+      draw(side, []);
+    }
+    if (!data.replay.turns.length) return;
+    const peak = Math.max(...data.replay.turns.flatMap(turn => turn.players.map(player => player.chain)));
+    byId('turn').max = data.replay.turns.length - 1;
+    byId('turn').value = data.replay.turns.findIndex(turn => turn.players.some(player => player.chain === peak));
+    byId('turn').disabled = byId('play').disabled = false;
+    showTurn();
+  } catch {
+    byId('result').textContent = '対戦結果を読み込めません。python match.py を実行した後に再読み込みしてください。';
+  }
+}
+byId('turn').addEventListener('input', showTurn);
+byId('play').addEventListener('click', () => {
+  clearInterval(timer);
+  const {players} = data.replay.turns[Number(byId('turn').value)];
+  const duration = Math.max(...players.map(player => player.frames.length));
+  let frame = 0;
+  function render() {
+    sides.forEach((side, i) => {
+      const {frames} = players[i];
+      draw(side, frames[Math.min(frame, frames.length - 1)]);
+    });
+    if (++frame >= duration) clearInterval(timer);
+  }
+  timer = setInterval(render, 400);
+  render();
+});
+load();
+</script>
+</body>
+</html>

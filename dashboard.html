@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>連鎖ラボ</title>
+<style>
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: #0e1728; color: #f1f5ff; font: 16px system-ui, sans-serif }
+main { max-width: 1120px; margin: auto; padding: 32px 20px }
+h1 { font-size: 2.5rem; margin: 0 }
+h2 { font-size: 1rem; margin: 0 0 16px }
+p, label { color: #bccbe3 }
+.layout, .stats { display: grid; gap: 16px }
+.layout { grid-template-columns: 2fr 1fr; align-items: start }
+.stats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)) }
+.card { background: #17243b; border: 1px solid #31415d; padding: 18px; border-radius: 16px; min-width: 0 }
+strong { display: block; font-size: 1.8rem; color: #8af1cb }
+canvas { display: block; width: 100%; height: auto }
+#board { max-width: 280px; margin: 12px auto; border-radius: 10px }
+button { background: #8af1cb; border: 0; border-radius: 8px; color: #10243b; padding: 8px 12px; font: inherit; cursor: pointer }
+button:disabled { opacity: .5; cursor: default }
+input { width: 100%; accent-color: #8af1cb }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: .85rem }
+.charts { display: grid; gap: 16px }
+.table-wrap { overflow-x: auto }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; white-space: nowrap }
+th, td { padding: 8px; text-align: left; border-bottom: 1px solid #31415d }
+tr.selected { color: #8af1cb }
+@media (max-width: 760px) { .layout { grid-template-columns: 1fr } .stats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)) } }
+</style>
+</head>
+<body>
+<main>
+<h1>連鎖ラボ</h1>
+<p><a style="color:#8af1cb" href="match.html">対戦結果とリプレイ</a> · <a style="color:#8af1cb" href="?demo=1">10連鎖の実演</a></p>
+<p id="status" role="status">学習データを待っています</p>
+<div class="layout">
+<div class="charts">
+  <section class="stats" aria-label="最新の評価">
+    <div class="card">平均連鎖<strong id="mean">—</strong></div>
+    <div class="card">最大連鎖<strong id="max">—</strong></div>
+    <div class="card">3連鎖以上 / 100手<strong id="threeRate">—</strong></div>
+    <div class="card" id="dangerCard" hidden>中央の残りが1段以下<strong id="dangerRate">—</strong></div>
+    <div class="card" id="lossCard" hidden>敗北率<strong id="lossRate">—</strong></div>
+    <div class="card" id="openingCard" hidden>2手以内の全消し<strong id="openingRate">—</strong></div>
+    <div class="card" id="stackCard" hidden>11段以上の手の割合<strong id="stackRate">—</strong></div>
+    <div class="card">ランダム平均<strong id="baseline">—</strong></div>
+  </section>
+  <section class="card">
+    <h2>1手あたりの平均連鎖数</h2>
+    <canvas id="averageChart" width="640" height="225" role="img" aria-label="平均連鎖数の推移"></canvas>
+    <div class="legend"><span style="color:#8af1cb">● 評価</span><span style="color:#a8baff">● 学習</span><span style="color:#ffc793">┅ ランダム</span></div>
+  </section>
+  <section class="card">
+    <h2>評価時の最大連鎖数</h2>
+    <canvas id="maxChart" width="640" height="160" role="img" aria-label="最大連鎖数の推移"></canvas>
+  </section>
+  <section class="card">
+    <h2>3連鎖以上の発生回数（100手あたり）</h2>
+    <canvas id="threeChart" width="640" height="160" role="img" aria-label="3連鎖以上の発生頻度の推移"></canvas>
+  </section>
+  <section class="card" id="reachSection" hidden>
+    <h2>ゲーム単位の到達率（%）</h2>
+    <canvas id="reachChart" width="640" height="175" role="img" aria-label="6・8・10連鎖への到達率"></canvas>
+    <p id="reachSummary"></p>
+  </section>
+  <section class="card">
+    <h2>最良モデル</h2>
+    <p id="best">評価結果を待っています</p>
+    <div id="comparison" hidden>
+      <h2 id="comparisonTitle">直近の設定比較</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">報酬指数</th><th scope="col">学習率</th><th scope="col">探索率</th><th scope="col">平均連鎖</th><th scope="col">3連鎖以上 / 100手</th><th scope="col">結果</th></tr></thead>
+          <tbody id="candidates"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+<section class="card">
+  <h2 id="replayTitle">評価リプレイ</h2>
+  <canvas id="board" width="280" height="480" role="img" aria-label="7列12段の盤面"></canvas>
+  <p id="turnInfo">評価結果を待っています</p>
+  <label for="turn">手を選択</label>
+  <input id="turn" type="range" min="0" max="0" value="0" disabled>
+  <button id="play" disabled>連鎖を再生</button>
+</section>
+</div>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const profile = query.get('profile');
+const progressPath = profile ? `run/${encodeURIComponent(profile)}/progress.json` : 'run/progress.json';
+const palette = ['#ff8390', '#60c9ff', '#f7cf68', '#83ebac'];
+let snapshot = '';
+let replay = [];
+let lossColumns = [];
+let animation;
+function drawBoard(columns = []) {
+  const canvas = byId('board');
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0c1628';
+  ctx.fillRect(0, 0, 280, 480);
+  ctx.fillStyle = '#573044';
+  for (const column of lossColumns) ctx.fillRect(column * 40, 0, 40, 40);
+  for (let x = 0; x < 7; x++) {
+    for (let y = 0; y < 12; y++) {
+      const color = columns[x]?.[y];
+      ctx.fillStyle = color ? palette[color - 1] : '#22324b';
+      ctx.beginPath();
+      ctx.arc(20 + 40 * x, 460 - y * 40, color ? 15 : 2, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+}
+function selected() {
+  return replay[Number(byId('turn').value)];
+}
+function showTurn() {
+  clearInterval(animation);
+  const move = selected();
+  if (!move) {
+    byId('turnInfo').textContent = '表示できる手がありません';
+    drawBoard();
+    return;
+  }
+  byId('turnInfo').textContent = `${Number(byId('turn').value) + 1} / ${replay.length} 手目 · ${move.chain} 連鎖`;
+  drawBoard(move.frames[0]);
+}
+function chart(id, history, lines, planned, integer = false) {
+  const canvas = byId(id);
+  const ctx = canvas.getContext('2d');
+  const left = 44, right = canvas.width - 22, top = 12, bottom = canvas.height - 32;
+  const max = Math.max(integer ? 1 : .1, ...lines.flatMap(line => history.map(point => line.read(point) ?? 0)));
+  const step = integer ? Math.max(1, Math.ceil(max / 4)) : Math.ceil(max * 25) / 100;
+  const levels = integer ? Math.ceil(max / step) : 4;
+  const x = episode => left + (right - left) * episode / planned;
+  const y = value => bottom - (bottom - top) * value / (levels * step);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = '14px system-ui';
+  for (let i = 0; i <= levels; i++) {
+    const level = step * i;
+    ctx.fillStyle = '#bccbe3';
+    ctx.fillText(integer ? level : level.toFixed(2), 2, y(level) + 5);
+    ctx.fillStyle = '#31415d';
+    ctx.fillRect(left, y(level), right - left, 1);
+  }
+  ctx.fillStyle = '#bccbe3';
+  ctx.fillText('0', left, bottom + 23);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${planned} エピソード`, right, bottom + 23);
+  ctx.textAlign = 'left';
+  for (const {read, color, baseline} of lines) {
+    const points = baseline ? [[0, read()], [planned, read()]] :
+      history.map(point => [point.episode, read(point)]).filter(([, value]) => value != null);
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash(baseline ? [6, 4] : []);
+    ctx.beginPath();
+    points.forEach(([episode, value], index) => {
+      if (index === 0) ctx.moveTo(x(episode), y(value));
+      else ctx.lineTo(x(episode), y(value));
+    });
+    ctx.stroke();
+    if (!baseline) {
+      for (const [episode, value] of points) {
+        ctx.beginPath();
+        ctx.arc(x(episode), y(value), 3, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.setLineDash([]);
+}
+function showOptimization(data) {
+  if (data.best) {
+    const {episode, evaluation} = data.best;
+    const criterion = {three_rate: '3連鎖以上の頻度', ten_chain: '10連鎖以上の到達率', ten_chain_safe: '10連鎖到達率と敗北率', mean: '平均連鎖数'}[data.objective];
+    byId('best').textContent = `${episode} エピソード時点 · 選定基準 ${criterion} · 平均 ${evaluation.mean.toFixed(3)} · 最大 ${evaluation.max}連鎖`;
+  } else {
+    byId('best').textContent = '最良モデルの記録を待っています';
+  }
+  const point = [...data.history].reverse().find(point => point.comparisons?.length);
+  byId('comparison').hidden = !point;
+  if (!point) return;
+  byId('comparisonTitle').textContent = `設定比較（${point.episode} エピソード時点）`;
+  const rows = point.comparisons.map(candidate => {
+    const {settings, evaluation} = candidate;
+    const row = document.createElement('tr');
+    if (candidate.selected) row.className = 'selected';
+    const source = candidate.incumbent ? '前回モデル' : '学習候補';
+    for (const value of [settings.power, settings.rate, settings.epsilon,
+      evaluation.mean.toFixed(3), evaluation.three_rate.toFixed(2),
+      candidate.selected ? `${source}・採用` : source]) {
+      row.insertCell().textContent = value;
+    }
+    return row;
+  });
+  byId('candidates').replaceChildren(...rows);
+}
+async function refresh() {
+  try {
+    const response = await fetch(progressPath, {cache: 'no-store'});
+    if (!response.ok) throw Error(response.status);
+    const body = await response.text();
+    const data = JSON.parse(body);
+    const latest = data.history[data.history.length - 1];
+    const state = latest.episode === data.episodes ? '学習完了' : '最新の記録';
+    byId('status').textContent = `${profile ? profile + " · " : ""}${state} · ${latest.episode} / ${data.episodes} エピソード · 各評価 ${data.eval_games} ゲーム`;
+    if (body === snapshot) return;
+    snapshot = body;
+    byId('mean').textContent = latest.evaluation.mean.toFixed(3);
+    byId('max').textContent = latest.evaluation.max;
+    byId('threeRate').textContent = latest.evaluation.three_rate?.toFixed(2) ?? '—';
+    for (const [card, field, metric] of [
+      ['dangerCard', 'dangerRate', 'center_danger_rate'], ['lossCard', 'lossRate', 'loss_rate'],
+    ]) {
+      const rate = latest.evaluation[metric];
+      byId(card).hidden = rate == null;
+      if (rate != null) byId(field).textContent = `${rate.toFixed(1)}%`;
+    }
+    lossColumns = data.loss_columns ?? [];
+    byId('openingCard').hidden = latest.evaluation.opening_all_clear_rate == null;
+    if (!byId('openingCard').hidden) {
+      byId('openingRate').textContent = `${latest.evaluation.opening_all_clear_rate.toFixed(1)}%`;
+    }
+    byId('stackCard').hidden = latest.evaluation.near_ceiling_rate == null;
+    if (!byId('stackCard').hidden) {
+      byId('stackRate').textContent = `${latest.evaluation.near_ceiling_rate.toFixed(1)}%`;
+    }
+    byId('baseline').textContent = data.baseline.mean.toFixed(3);
+    chart('averageChart', data.history, [
+      {read: () => data.baseline.mean, color: '#ffc793', baseline: true},
+      {read: point => point.training?.mean, color: '#a8baff'},
+      {read: point => point.evaluation.mean, color: '#8af1cb'},
+    ], data.episodes);
+    chart('maxChart', data.history, [
+      {read: point => point.evaluation.max, color: '#8af1cb'},
+    ], data.episodes, true);
+    chart('threeChart', data.history, [
+      {read: point => point.evaluation.three_rate, color: '#8af1cb'},
+    ], data.episodes);
+    byId('reachSection').hidden = latest.evaluation.reach_10 == null;
+    if (!byId('reachSection').hidden) {
+      const levels = [6, 8, 10];
+      const colors = ['#a8baff', '#ffc793', '#8af1cb'];
+      chart('reachChart', data.history, levels.map((n, i) => ({
+        color: colors[i], read: point => point.evaluation[`reach_${n}`],
+      })), data.episodes, true);
+      byId('reachSummary').textContent = levels.map(n =>
+        `${n}連鎖以上 ${latest.evaluation[`reach_${n}`].toFixed(1)}%`).join(' · ');
+    }
+    showOptimization(data);
+    replay = data.replay;
+    byId('turn').max = Math.max(0, replay.length - 1);
+    byId('turn').disabled = byId('play').disabled = !replay.length;
+    byId('turn').value = replay.length ? replay.findIndex(move => move.chain === latest.evaluation.max) : 0;
+    showTurn();
+  } catch {
+    byId('status').textContent = snapshot ? '学習データの再取得を待っています' : '学習データを待っています';
+  } finally {
+    setTimeout(refresh, 2000);
+  }
+}
+byId('turn').addEventListener('input', showTurn);
+byId('play').addEventListener('click', () => {
+  showTurn();
+  const frames = selected().frames;
+  if (frames.length < 2) return;
+  let index = 1;
+  animation = setInterval(() => {
+    drawBoard(frames[index++]);
+    if (index === frames.length) clearInterval(animation);
+  }, 500);
+});
+async function showDemo() {
+  byId('status').textContent = '用意したツモ列での10連鎖実演';
+  byId('replayTitle').textContent = '20手の構築手順';
+  document.querySelector('.charts').hidden = true;
+  document.querySelector('.layout').style.gridTemplateColumns = '1fr';
+  try {
+    const response = await fetch('run/demo.json');
+    if (!response.ok) throw Error(response.status);
+    ({replay} = await response.json());
+    byId('turn').max = replay.length - 1;
+    byId('turn').value = replay.length - 1;
+    byId('turn').disabled = byId('play').disabled = false;
+    showTurn();
+  } catch {
+    byId('status').textContent = '実演データを読み込めません。python train.py --demo を実行してください。';
+  }
+}
+drawBoard();
+if (query.has('demo')) showDemo();
+else refresh();
+</script>
+</body>
+</html>
